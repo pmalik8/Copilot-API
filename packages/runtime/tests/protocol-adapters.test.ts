@@ -3,6 +3,7 @@ import { CopilotProvider } from '../src/providers/copilot'
 import { SourceService } from '../src/sources/source-service'
 import { createGateway } from '../src/routing/gateway'
 import { modelSchema, type Credentials } from '../src/contracts'
+import type { UsageEntry } from '../src/usage/usage-ledger'
 import {
   chatToResponsesRequest,
   responsesStreamToChat,
@@ -696,6 +697,9 @@ describe('Anthropic Messages adapter', () => {
 })
 
 describe('gateway protocol routing', () => {
+  const nanoAiu = 2_500_000_000
+  const charge = { total_nano_aiu: nanoAiu }
+
   async function copilotGateway() {
     const vault = credentials()
     const upstream: Array<{ url: string; headers: Headers; body: Json }> = []
@@ -732,9 +736,13 @@ describe('gateway protocol routing', () => {
       if (url.endsWith('/responses'))
         return Promise.resolve(
           body.stream ?
-            new Response(sse(streamEvents), {
-              headers: { 'content-type': 'text/event-stream' },
-            })
+            new Response(
+              sse([
+                ...streamEvents.slice(0, -1),
+                { ...completed, copilot_usage: charge },
+              ]),
+              { headers: { 'content-type': 'text/event-stream' } },
+            )
           : Response.json({
               id: 'resp_2',
               status: 'completed',
@@ -745,13 +753,18 @@ describe('gateway protocol routing', () => {
                 },
               ],
               usage: completed.response.usage,
+              copilot_usage: { total_nano_aiu: 0 },
             }),
         )
       if (url.endsWith('/chat/completions'))
         return Promise.resolve(
           new Response(
-            'data: {"choices":[{"index":0,"delta":{"content":"ok"}}]}\n\n'
-              + 'data: {"choices":[],"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\n'
+            'data: {"choices":[{"index":0,"delta":{"content":"ok"}}],"usage":null}\n\n'
+              + `data: ${JSON.stringify({
+                choices: [],
+                usage: { prompt_tokens: 3, completion_tokens: 1 },
+                copilot_usage: charge,
+              })}\n\n`
               + 'data: [DONE]\n\n',
             { headers: { 'content-type': 'text/event-stream' } },
           ),
@@ -940,6 +953,76 @@ describe('gateway protocol routing', () => {
     })
     expect(await response.text()).toContain('"content":"ok"')
     expect(paths.at(-1)).toBe('/v1/chat/completions')
+  })
+
+  test('remote Chat meters Copilot credits through native and translated responses', async () => {
+    const { sources: hostSources } = await copilotGateway()
+    const hostEntries: UsageEntry[] = []
+    const clientEntries: UsageEntry[] = []
+    const host = createGateway(hostSources, 'host', true, {
+      record: (entry) => hostEntries.push(entry),
+    })
+    const clientSources = new SourceService(
+      [],
+      credentials(),
+      () => {},
+      async (url, init) => host.request(new URL(url).pathname, init),
+    )
+    await clientSources.add({
+      label: 'Host',
+      kind: 'remote',
+      baseUrl: 'https://host.example',
+      protocol: 'responses',
+      apiKey: 'host',
+      shared: false,
+    })
+    const client = createGateway(clientSources, 'client', false, {
+      record: (entry) => clientEntries.push(entry),
+    })
+    const send = async (name: string, options: Json) => {
+      const model = clientSources
+        .models()
+        .find((item) => item.id.endsWith(`/${name}`))
+      const response = await client.request('/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer client' },
+        body: JSON.stringify({
+          model: model?.id,
+          messages: [{ role: 'user', content: 'hi' }],
+          ...options,
+        }),
+      })
+      expect(response.status).toBe(200)
+      return response.text()
+    }
+
+    const native = await send('claude', { stream: true })
+    expect(native).toContain('"content":"ok"')
+    expect(native).not.toContain('usage')
+    const translated = await send('gpt', {
+      stream: true,
+      stream_options: { include_usage: false },
+    })
+    expect(chatSummary(translated).content).toBe('Hello world')
+    expect(translated).not.toContain('usage')
+    const optedIn = await send('gpt', {
+      stream: true,
+      stream_options: { include_usage: true },
+    })
+    expect(optedIn).toContain('"total_nano_aiu":2500000000')
+    const json = await send('gpt', { stream: false })
+    expect(JSON.parse(json)).toMatchObject({
+      copilot_usage: { total_nano_aiu: 0 },
+    })
+
+    for (const entries of [hostEntries, clientEntries]) {
+      expect(entries).toMatchObject([
+        { inputTokens: 3, outputTokens: 1, nanoAiu },
+        { inputTokens: 10, outputTokens: 5, nanoAiu },
+        { inputTokens: 10, outputTokens: 5, nanoAiu },
+        { inputTokens: 10, outputTokens: 5, nanoAiu: 0 },
+      ])
+    }
   })
 
   test('uses Anthropic errors and auth for Messages clients and estimates tokens', async () => {

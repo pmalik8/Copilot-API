@@ -52,6 +52,10 @@ function count(value: unknown): number | undefined {
     : undefined
 }
 
+export function readCopilotNanoAiu(value: unknown): number | undefined {
+  return count(record(value)?.total_nano_aiu)
+}
+
 export function emptyUsage(): UsageTokens {
   return {
     inputTokens: 0,
@@ -101,7 +105,7 @@ export class UsageMeter {
   }
 
   private copilot(value: unknown) {
-    const units = count(record(value)?.total_nano_aiu)
+    const units = readCopilotNanoAiu(value)
     if (units !== undefined) this.nanoAiu = units
   }
 

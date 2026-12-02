@@ -31,7 +31,7 @@ import {
   nativeInitiatorIsAgent,
   nativeMessagesPayload,
 } from './copilot-compatibility/native-requests'
-import { rewriteSseJson } from '../routing/sse-lines'
+import { stripChatStreamUsage } from '../adapters/chat-completions'
 import {
   collectResponse,
   extractWebSearchResult,
@@ -621,15 +621,10 @@ export class CopilotProvider {
       return response
     // Usage is always requested so the meter can count the tokens; clients
     // that did not ask for it get the stream they expect.
-    return new Response(
-      rewriteSseJson(response.body, (event) => {
-        if (!('usage' in event)) return 'unchanged'
-        if (Array.isArray(event.choices) && !event.choices.length) return 'drop'
-        delete event.usage
-        return 'changed'
-      }),
-      { status: response.status, headers: response.headers },
-    )
+    return new Response(stripChatStreamUsage(response.body), {
+      status: response.status,
+      headers: response.headers,
+    })
   }
 
   // `signal` is the client's connection; each upstream request adds its own

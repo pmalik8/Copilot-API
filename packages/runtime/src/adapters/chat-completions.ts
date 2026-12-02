@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Model } from '../contracts'
+import { rewriteSseJson } from '../routing/sse-lines'
+import { readCopilotNanoAiu } from '../usage/usage-meter'
 import {
   AdapterError,
   count,
@@ -262,6 +264,7 @@ export function responsesToChatResponse(response: Json, model: string): Json {
       })
   }
   const content = texts.filter(Boolean).join('\n\n')
+  const nanoAiu = readCopilotNanoAiu(response.copilot_usage)
   return {
     id: completionId(response),
     object: 'chat.completion',
@@ -284,6 +287,9 @@ export function responsesToChatResponse(response: Json, model: string): Json {
       },
     ],
     usage: chatUsage(response.usage),
+    ...(nanoAiu !== undefined && {
+      copilot_usage: { total_nano_aiu: nanoAiu },
+    }),
   }
 }
 
@@ -303,6 +309,7 @@ async function* chatFrames(
   let wroteText = false
   let separate = false
   let wroteReasoning = false
+  let nanoAiu: number | undefined
   const tools = new Map<number, ToolState>()
   const frame = (value: Json) => `data: ${JSON.stringify(value)}\n\n`
   const chunk = (delta: Json, finish: string | null = null) =>
@@ -335,6 +342,11 @@ async function* chatFrames(
   for await (const event of responseEvents(body)) {
     const type = text(event.type)
     const response = record(event.response)
+    if (includeUsage)
+      nanoAiu =
+        readCopilotNanoAiu(response?.copilot_usage)
+        ?? readCopilotNanoAiu(event.copilot_usage)
+        ?? nanoAiu
     if (type === 'response.created' || type === 'response.in_progress') {
       if (response && !started) {
         id = completionId(response)
@@ -409,6 +421,9 @@ async function* chatFrames(
             model,
             choices: [],
             usage: chatUsage(final.usage),
+            ...(nanoAiu !== undefined && {
+              copilot_usage: { total_nano_aiu: nanoAiu },
+            }),
           })
         yield 'data: [DONE]\n\n'
         return
@@ -435,4 +450,16 @@ export function responsesStreamToChat(
   includeUsage: boolean,
 ): AsyncGenerator<string> {
   return chatFrames(body, model, includeUsage)
+}
+
+export function stripChatStreamUsage(
+  body: ReadableStream<Uint8Array>,
+): ReadableStream<Uint8Array> {
+  return rewriteSseJson(body, (event) => {
+    if (!('usage' in event) && !('copilot_usage' in event)) return 'unchanged'
+    if (Array.isArray(event.choices) && !event.choices.length) return 'drop'
+    delete event.usage
+    delete event.copilot_usage
+    return 'changed'
+  })
 }

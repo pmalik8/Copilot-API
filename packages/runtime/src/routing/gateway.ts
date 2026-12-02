@@ -21,6 +21,7 @@ import {
   chatToResponsesRequest,
   responsesStreamToChat,
   responsesToChatResponse,
+  stripChatStreamUsage,
 } from '../adapters/chat-completions'
 import {
   anthropicErrorType,
@@ -56,6 +57,7 @@ export interface GatewayOptions {
 
 export const clientHeader = 'x-modelbridge-client'
 export const appHeader = 'x-modelbridge-app'
+const chatUsageHeader = 'x-modelbridge-chat-usage'
 
 // A remote host may spend a while before its first byte (it can summarise a
 // compaction first) and applies its own limits upstream, so I give it more
@@ -292,6 +294,23 @@ export function createGateway(
             app,
           }))
       const upstreamProtocol: Protocol = mode === 'hub' ? 'responses' : protocol
+      const streamOptions = record(body.stream_options)
+      const includeChatUsage = streamOptions?.include_usage === true
+      const chatUsageOmitted =
+        protocol === 'chat-completions'
+        && body.stream === true
+        && !includeChatUsage
+      // Ask the host for accounting data without modifying API source requests.
+      const requestRemoteChatUsage =
+        !!report
+        && source.kind === 'remote'
+        && upstreamProtocol === 'chat-completions'
+        && chatUsageOmitted
+      const sendHostChatUsage =
+        sharedOnly
+        && source.kind === 'copilot'
+        && chatUsageOmitted
+        && context.req.header(chatUsageHeader) === '1'
       let response: Response
       try {
         const payload = {
@@ -301,6 +320,10 @@ export function createGateway(
             : chatToResponsesRequest(body, model)
           : body),
           model: model.id,
+          ...(sendHostChatUsage
+            && upstreamProtocol === 'chat-completions' && {
+              stream_options: { ...streamOptions, include_usage: true },
+            }),
         }
         if (source.kind === 'copilot')
           // Copilot applies the deadline per upstream request because one
@@ -334,6 +357,8 @@ export function createGateway(
             const name = options.clientName?.()
             if (name) headersForSource.set(clientHeader, cleanClientName(name))
             headersForSource.set(appHeader, app)
+            if (requestRemoteChatUsage)
+              headersForSource.set(chatUsageHeader, '1')
           }
           response = await meteredFetch(
             withStreamTimeouts(sources.fetcher, remoteSourceTimeouts),
@@ -397,10 +422,17 @@ export function createGateway(
         && (response.headers.get('content-type') ?? '').includes(
           'text/event-stream',
         )
-      const output =
-        streaming && response.body && upstreamProtocol === 'responses' ?
-          stabilizeResponseItemIds(response.body)
-        : response.body
+      let output: ReadableStream<Uint8Array> | null = response.body
+      if (streaming && output) {
+        if (sendHostChatUsage) headers.set(chatUsageHeader, '1')
+        if (upstreamProtocol === 'responses')
+          output = stabilizeResponseItemIds(output)
+        else if (
+          requestRemoteChatUsage
+          && response.headers.get(chatUsageHeader) === '1'
+        )
+          output = stripChatStreamUsage(output)
+      }
       if (mode !== 'hub')
         return new Response(output, { status: response.status, headers })
       if (streaming && output) {
@@ -412,7 +444,7 @@ export function createGateway(
           : responsesStreamToChat(
               output,
               requestedModel,
-              record(body.stream_options)?.include_usage === true,
+              includeChatUsage || sendHostChatUsage,
             )
         return new Response(sseResponseBody(frames), { status: 200, headers })
       }
