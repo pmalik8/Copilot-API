@@ -7,26 +7,33 @@ The new desktop structure retains the original Copilot API's direct
 authentication, token exchange, forwarding and protocol translations.
 **There is no Copilot SDK integration.**
 
-**Development pre-release: 0.1.1** for `pmalik8/Copilot-API`.
+**Development pre-release: 0.1.2** for `pmalik8/Copilot-API`.
 
-Once `modelbridge-v0.1.1` is published with both assets, download
-`ModelBridge.Setup.0.1.1.exe` and `ModelBridge.Setup.0.1.1.exe.sha256` from
+Once `modelbridge-v0.1.2` is published with both assets, download
+`ModelBridge.Setup.0.1.2.exe` and `ModelBridge.Setup.0.1.2.exe.sha256` from
 [this repository's GitHub Releases](https://github.com/pmalik8/Copilot-API/releases).
-Compare `Get-FileHash .\ModelBridge.Setup.0.1.1.exe -Algorithm SHA256` with the
+Compare `Get-FileHash .\ModelBridge.Setup.0.1.2.exe -Algorithm SHA256` with the
 downloaded checksum. Windows may warn about an unknown publisher because this
 development build is not code-signed. The same installer serves hosts and clients.
 
 The historical `0.1.7` release used a different installation identity and update
-feed. It will not upgrade automatically to `0.1.1`, and the new updater does not
+feed. It will not upgrade automatically to `0.1.2`, and the new updater does not
 offer the historical `0.1.7` package. Exit the old app and use its own uninstaller
 before reusing its installation folder. Keep the existing data folder and
 select it in the new installer to retain your settings.
 
 To build the unsigned Windows development installer locally, I run
 `bun run --cwd apps/modelbridge package:win`. Its output is
-`apps/modelbridge/release/ModelBridge.Setup.0.1.1.exe`. This is a test
+`apps/modelbridge/release/ModelBridge.Setup.0.1.2.exe`. This is a test
 candidate, not a verified production release; installation/upgrade/uninstall
 and the real two-machine acceptance test are still pending.
+
+## What's new in 0.1.2
+
+The client dashboard shows Copilot Credits and Estimated Cost for requests
+through remote Chat Completions when Copilot reports a charge. Both ModelBridge
+machines need the update. Historical requests without recorded charges still
+show a dash.
 
 ## Inherited improvements: tunnel reconnect and clearer connection errors
 
